@@ -78,6 +78,11 @@ class PeopleWorkspaceTests(unittest.TestCase):
         for query in ['Lu', 'Institución Demo']:
             result = self.c.get('/people/directory', params={'q': query}).json()['results']
             self.assertEqual(result[0]['id'], alias)
+        for query in ['andres', 'ANDRÉS', 'Andres']:
+            result = self.c.get('/people/directory', params={'q': query}).json()['results']
+            self.assertEqual([x['fields']['nombre'] for x in result], ['Andrés'])
+        result = self.c.get('/people/directory', params={'q': 'institucion demo'}).json()['results']
+        self.assertEqual(result[0]['id'], alias)
         self.assertEqual(self.get(alias)['fields']['funcion'], 'Función declarada')
         before = len(list(self.root.rglob('*.md')))
         result, body = self.create('Iris Demo', assistant=True)

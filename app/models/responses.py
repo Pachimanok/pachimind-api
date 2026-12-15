@@ -71,11 +71,14 @@ class SearchResult(BaseModel):
     excerpt: str
     path: str
     score: float
+    fecha: str | None = None
+    estado: str | None = None
 
 
 class SearchResponse(BaseModel):
     query: str
     total: int
+    offset: int = 0
     results: list[SearchResult]
 
 

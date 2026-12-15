@@ -14,6 +14,8 @@ class NoteFilters(BaseModel):
     tag: str | None = None
     revisado: bool | None = None
     prioridad: str | None = None
+    desde: str | None = None  # YYYY-MM-DD, compara contra metadata.fecha
+    hasta: str | None = None
 
 
 class AIContextRequest(BaseModel):
