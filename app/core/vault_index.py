@@ -1,4 +1,8 @@
 import logging
+import math
+import re
+import unicodedata
+from collections import Counter
 from pathlib import Path
 
 from rapidfuzz import fuzz
@@ -19,15 +23,95 @@ EXCLUDED_PREFIXES = (
 )
 
 
+_WORD = re.compile(r"\w+")
+
+
+def fold(text: str) -> str:
+    """Minúsculas y sin tildes, conservando una letra por carácter (mismas posiciones)."""
+    out = []
+    for ch in text:
+        base = unicodedata.normalize("NFKD", ch)
+        base = "".join(c for c in base if not unicodedata.combining(c)).lower()
+        out.append(base[:1] if base else ch)
+    return "".join(out)
+
+
+def tokenize(text: str) -> list[str]:
+    return _WORD.findall(fold(text))
+
+
+def query_terms(query: str) -> list[str]:
+    seen = []
+    for token in tokenize(query):
+        if len(token) >= 2 and token not in seen:
+            seen.append(token)
+    return seen
+
+
+def _expand_term(term: str, vocab: set[str]) -> list[tuple[str, float]]:
+    """El término exacto pesa 1; palabras que empiezan con él, 0.6; con un error de tipeo, 0.4."""
+    variants = [(term, 1.0)] if term in vocab else []
+    if len(term) >= 3:
+        variants += [(w, 0.6) for w in vocab if w != term and w.startswith(term)]
+    if not variants and len(term) >= 5:
+        variants += [(w, 0.4) for w in vocab
+                     if abs(len(w) - len(term)) <= 2 and fuzz.ratio(term, w) >= 85]
+    return variants
+
+
+def make_excerpt(text: str, query: str, width: int = 300) -> str:
+    """Fragmento de ~width caracteres alrededor de la primera coincidencia de la búsqueda."""
+    if len(text) <= width:
+        return text
+    folded = fold(text)
+    positions = []
+    phrase = fold(query).strip()
+    if phrase and phrase in folded:
+        positions.append(folded.index(phrase))
+    else:
+        for term in query_terms(query):
+            match = re.search(r"\b" + re.escape(term), folded)
+            if match:
+                positions.append(match.start())
+    if not positions:
+        return text[:width].rstrip() + "..."
+    start = max(0, min(positions) - width // 3)
+    if start:
+        space = text.find(" ", start)
+        if 0 <= space - start < 30:
+            start = space + 1
+    end = min(len(text), start + width)
+    piece = text[start:end].strip()
+    return ("..." if start else "") + piece + ("..." if end < len(text) else "")
+
+
+def _in_date_range(fecha: str | None, desde: str | None, hasta: str | None) -> bool:
+    """Compara metadata.fecha (YYYY, YYYY-MM o YYYY-MM-DD) con un rango de días. Sin fecha no entra."""
+    if not fecha:
+        return False
+    value = str(fecha)[:10]
+    if not re.match(r"^\d{4}(-\d{2}){0,2}$", value):
+        return False
+    start = (value + "-01-01")[:10] if len(value) == 4 else (value + "-01")[:10]
+    end = (value + "-12-31")[:10] if len(value) == 4 else (value + "-31")[:10]
+    if desde and end < desde:
+        return False
+    if hasta and start > hasta:
+        return False
+    return True
+
+
 class VaultIndex:
     def __init__(self):
         self._notes: dict[str, NoteModel] = {}
+        self._token_cache: dict[str, tuple] = {}
         self._vault_root: Path | None = None
 
     def build(self, vault_root: Path) -> None:
         vault_root = vault_root.resolve()
         self._vault_root = vault_root
         self._notes.clear()
+        self._token_cache.clear()
         count = 0
         for md_file in vault_root.rglob("*.md"):
             if self._is_excluded(md_file, vault_root):
@@ -58,6 +142,7 @@ class VaultIndex:
         relative = str(file_path.relative_to(self._vault_root))
         note_id = path_to_id(relative)
         self._notes.pop(note_id, None)
+        self._token_cache.pop(note_id, None)
 
     def get(self, note_id: str) -> NoteModel | None:
         return self._notes.get(note_id)
@@ -96,19 +181,78 @@ class VaultIndex:
             results = [n for n in results if n.metadata.revisado == filters.revisado]
         if filters.prioridad:
             results = [n for n in results if n.metadata.prioridad == filters.prioridad]
+        if filters.desde or filters.hasta:
+            results = [n for n in results if _in_date_range(n.metadata.fecha, filters.desde, filters.hasta)]
 
         return results
 
-    def search(self, query: str, filters: NoteFilters, limit: int = 20) -> list[tuple[NoteModel, float]]:
+    def search(self, query: str, filters: NoteFilters, limit: int | None = 20) -> list[tuple[NoteModel, float]]:
+        """Busca por términos sin distinguir tildes ni mayúsculas y ordena por relevancia.
+
+        Puntaje tipo BM25 por término, con más peso en el título, coincidencias por prefijo
+        o con errores de tipeo con menos peso, y un bonus si aparece la frase entera.
+        Devuelve (nota, puntaje 0..1) relativo al mejor resultado.
+        """
+        terms = query_terms(query)
+        if not terms:
+            return []
         candidates = self.filter(filters)
-        q = query.lower()
+        docs = [(note, self._tokens(note)) for note in candidates]
+        if not docs:
+            return []
+        avg_len = sum(t[2] for _, t in docs) / len(docs) or 1.0
+        vocab = set()
+        for _, (title_c, body_c, _) in docs:
+            vocab.update(title_c)
+            vocab.update(body_c)
+        expansions = {term: _expand_term(term, vocab) for term in terms}
+        doc_freq = Counter()
+        for _, (title_c, body_c, _) in docs:
+            for term, variants in expansions.items():
+                if any(v in title_c or v in body_c for v, _w in variants):
+                    doc_freq[term] += 1
+        phrase = fold(query).strip()
+        n_docs = len(docs)
         scored = []
-        for note in candidates:
-            score = fuzz.partial_ratio(q, f"{note.title} {note.content_text}".lower())
-            if score >= 50:
-                scored.append((note, score / 100))
-        scored.sort(key=lambda x: -x[1])
-        return scored[:limit]
+        for note, (title_c, body_c, length) in docs:
+            total = 0.0
+            matched = 0
+            for term, variants in expansions.items():
+                best = 0.0
+                for variant, weight in variants:
+                    tf = body_c.get(variant, 0) + 3 * title_c.get(variant, 0)
+                    if not tf:
+                        continue
+                    idf = math.log(1 + (n_docs - doc_freq[term] + 0.5) / (doc_freq[term] + 0.5))
+                    norm = tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * length / avg_len))
+                    best = max(best, weight * idf * norm)
+                if best:
+                    matched += 1
+                    total += best
+            if not matched:
+                continue
+            total *= (matched / len(terms)) ** 2
+            if len(terms) > 1 and phrase:
+                if phrase in fold(note.title):
+                    total *= 1.5
+                elif phrase in fold(note.content_text):
+                    total *= 1.2
+            scored.append((note, total))
+        scored.sort(key=lambda x: (-x[1], x[0].title))
+        top = scored[0][1] if scored else 1.0
+        ranked = [(note, value / top) for note, value in scored]
+        return ranked if limit is None else ranked[:limit]
+
+    def _tokens(self, note: NoteModel) -> tuple[Counter, Counter, int]:
+        key = (note.id, note.last_modified, len(note.content_text))
+        cached = self._token_cache.get(note.id)
+        if cached and cached[0] == key:
+            return cached[1]
+        title_c = Counter(tokenize(note.title))
+        body_c = Counter(tokenize(note.content_text))
+        value = (title_c, body_c, sum(body_c.values()) + sum(title_c.values()))
+        self._token_cache[note.id] = (key, value)
+        return value
 
     def resolve_wikilinks(self, wikilinks: list[str], scope='personal') -> dict[str, str | None]:
         from collections import defaultdict

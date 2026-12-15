@@ -465,7 +465,7 @@ Borra el archivo de la nota del vault y la quita del índice (`vault_index.remov
 
 ## GET /search
 
-Búsqueda fuzzy sobre título y contenido de texto plano de todas las notas visibles para el scope. Usa RapidFuzz `partial_ratio`. Solo retorna resultados con score ≥ 0.5. Ordenado por relevancia descendente.
+Búsqueda por términos sobre título y contenido de texto plano de todas las notas visibles para el scope. Ignora tildes y mayúsculas. Ordena por relevancia con un puntaje tipo BM25: el título pesa más, las palabras que empiezan con el término o tienen un error de tipeo pesan menos, y la frase completa suma. `score` es relativo al mejor resultado (1.0). `total` cuenta todas las coincidencias visibles, no sólo la página.
 
 **Scopes:** `personal`, `ai_context`, `public`
 
@@ -478,22 +478,30 @@ Búsqueda fuzzy sobre título y contenido de texto plano de todas las notas visi
 | `tipo` | No | Filtrar por tipo antes de buscar |
 | `estado` | No | Filtrar por estado antes de buscar |
 | `sensibilidad` | No | Filtrar por sensibilidad antes de buscar |
+| `proyecto` | No | Coincidencia parcial con la lista `proyectos` |
+| `persona` | No | Coincidencia parcial con la lista `personas` |
+| `desde` | No | `YYYY-MM-DD`. Notas con `fecha` en o después de ese día; sin `fecha` quedan fuera |
+| `hasta` | No | `YYYY-MM-DD`. Notas con `fecha` en o antes de ese día; sin `fecha` quedan fuera |
 | `limit` | No | Máx resultados (default: `20`, máx: `50`) |
+| `offset` | No | Resultados a saltear para paginar (default: `0`) |
 
 **Response 200:**
 ```json
 {
   "query": "reunión acme contrato",
   "total": 3,
+  "offset": 0,
   "results": [
     {
       "id": "06-reuniones-y-registros-laboral-reunion-con-acme",
       "title": "Reunión con Acme",
       "type": "reunion",
       "area": "Laboral",
-      "excerpt": "Primeros 300 chars del contenido...",
+      "excerpt": "...unos 300 caracteres alrededor de la primera coincidencia...",
       "path": "06 Reuniones y Registros/Laboral/reunion-con-acme.md",
-      "score": 0.95
+      "score": 1.0,
+      "fecha": "2026-11-10",
+      "estado": "activo"
     }
   ]
 }
@@ -501,7 +509,8 @@ Búsqueda fuzzy sobre título y contenido de texto plano de todas las notas visi
 
 | Campo | Descripción |
 |---|---|
-| `score` | Float 0-1. Calculado como `partial_ratio / 100`. |
+| `score` | Float 0-1, relativo al mejor resultado de la búsqueda. |
+| `fecha`, `estado` | Propiedades de la nota, `null` si no están. |
 
 ---
 

@@ -16,7 +16,7 @@ from rapidfuzz import fuzz
 from app.core.meeting_capture import transaction, path_for, atomic_write, serialize, readable_slug, digest
 from app.core.id_utils import path_to_id
 from app.core.project_memory import reference, reference_labels
-from app.core.vault_index import vault_index
+from app.core.vault_index import fold, vault_index
 from app.middleware.permissions import is_visible, is_ai_eligible, apply_content_rules
 from app.models.people import PersonFields
 
@@ -294,7 +294,7 @@ def directory(scope, ai=False, query='', ambito=None, view=None, page=1, per_pag
             continue
         item = profile(n.id, scope, ai)
         haystack = ' '.join([str(item['fields'].get(k) or '') for k in ['nombre', 'aliases', 'organizacion']])
-        if query and canonical(query) not in canonical(haystack):
+        if query and fold(canonical(query)) not in fold(canonical(haystack)):
             continue
         if ambito and ambito not in (item['fields'].get('ambitos') or []):
             continue
